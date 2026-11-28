@@ -7,153 +7,50 @@ import { ChatController } from "@/controllers/ChatController";
 import store from "@/store/Store";
 import type { Chat, Message, SendMessageData } from "@/types";
 
+const blankUser = {
+  first_name: "",
+  second_name: "",
+  avatar: null,
+  email: "",
+  login: "",
+  phone: "",
+};
+
+function byTime(left: Message, right: Message): number {
+  return new Date(left.time).getTime() - new Date(right.time).getTime();
+}
+
 export class MessageController {
   private currentChatId: number | null = null;
 
   private messages: Message[] = [];
 
-  async connectToChat(chatId: number): Promise<void> {
+  private loaderTimer: number | undefined;
+
+  constructor() {
+    webSocketService.onSocketClose((chatId) => this.reconnect(chatId));
+    webSocketService.onRefresh(() => {
+      ChatController.getChats({ silent: true }).catch(() => undefined);
+    });
+    webSocketService.onMessages((messages) => this.showHistory(messages));
+    webSocketService.onControl((event) => this.showControl(event));
+    webSocketService.onTranslated((update) => this.showTranslation(update));
+    webSocketService.onNewMessage((message) => this.showMessage(message));
+  }
+
+  async connectToChat(chatId: number, silent = false): Promise<void> {
     try {
       const { token } = await messagesAPI.getChatToken(chatId);
-
       await webSocketService.connect(chatId, token);
-
       this.currentChatId = chatId;
-      this.messages = [];
-
-      store.set(`messagesByChat.${chatId}`, []);
-
-      const loaderTimeout = setTimeout(() => {
+      window.clearTimeout(this.loaderTimer);
+      this.loaderTimer = window.setTimeout(() => {
         store.set("isLoadingMessages", false);
       }, 5000);
-
-      webSocketService.onMessages((messages: Message[]) => {
-        if (this.currentChatId === chatId) {
-          const sortedMessages = messages.sort((a, b) => {
-            const timeA = new Date(a.time).getTime();
-            const timeB = new Date(b.time).getTime();
-            return timeA - timeB;
-          });
-
-          store.set(`messagesByChat.${chatId}`, sortedMessages);
-
-          clearTimeout(loaderTimeout);
-          store.set("isLoadingMessages", false);
-          if (!document.hidden) ChatController.markRead(chatId).catch(() => undefined);
-        }
-      });
-
-      webSocketService.onControl((event) => {
-        if (event.chatId !== chatId) {
-          return;
-        }
-        if (event.type === "chat-updated" && event.title) {
-          const chats = store
-            .getState()
-            .chats.map((chat: Chat) =>
-              chat.id === chatId ? { ...chat, title: event.title as string } : chat
-            );
-          store.set("chats", chats);
-          return;
-        }
-        if (event.type === "chat-deleted") {
-          store.set(
-            "chats",
-            store.getState().chats.filter((chat: Chat) => chat.id !== chatId)
-          );
-          if (this.currentChatId === chatId) {
-            this.disconnectFromChat();
-            store.set("selectedChatId", undefined);
-            store.set("isLoadingMessages", false);
-          }
-        }
-      });
-
-      webSocketService.onTranslated((update) => {
-        if (this.currentChatId !== chatId) return;
-        const prev = store.getState().messagesByChat[chatId] || [];
-        const updated = prev.map((item: Message) =>
-          item.id === update.id ? { ...item, translation: update.translation } : item
-        );
-        store.set(`messagesByChat.${chatId}`, updated);
-        const last = updated[updated.length - 1];
-        if (last?.id !== update.id) return;
-        store.set(
-          "chats",
-          store.getState().chats.map((chat: Chat) =>
-            chat.id === chatId && chat.last_message
-              ? {
-                  ...chat,
-                  last_message: { ...chat.last_message, translation: update.translation },
-                }
-              : chat
-          )
-        );
-      });
-
-      webSocketService.onNewMessage((message: Message) => {
-        if (this.currentChatId === chatId) {
-          const me = Number((store.getState().user as { id?: number } | null)?.id || 0);
-          if (message.user_id !== me) {
-            if (document.hidden) {
-              const chat = store.getState().chats.find((item) => item.id === chatId);
-              alertNewMessage(
-                chatId,
-                chat?.title || "URUS",
-                "",
-                message.content,
-                message.translation
-              );
-            } else {
-              ChatController.markRead(chatId).catch(() => undefined);
-            }
-          }
-          const prev = store.getState().messagesByChat[chatId] || [];
-          store.set(
-            "chats",
-            store.getState().chats.map((chat: Chat) =>
-              chat.id === chatId
-                ? {
-                    ...chat,
-                    unread_count:
-                      message.user_id === me
-                        ? chat.unread_count
-                        : document.hidden
-                          ? chat.unread_count + 1
-                          : 0,
-                    last_message: {
-                      user: chat.last_message?.user || {
-                        first_name: "",
-                        second_name: "",
-                        avatar: null,
-                        email: "",
-                        login: "",
-                        phone: "",
-                      },
-                      time: message.time,
-                      content: message.content,
-                      translation: message.translation || "",
-                      user_id: message.user_id,
-                    },
-                  }
-                : chat
-            )
-          );
-          const updatedMessages = [...prev, message];
-
-          const sortedMessages = updatedMessages.sort((a, b) => {
-            const timeA = new Date(a.time).getTime();
-            const timeB = new Date(b.time).getTime();
-            return timeA - timeB;
-          });
-
-          store.set(`messagesByChat.${chatId}`, sortedMessages);
-        }
-      });
     } catch (error) {
       console.error("Ошибка подключения к чату:", error);
       store.set("isLoadingMessages", false);
-      Toast.error(text().chatConnectError);
+      if (!silent) Toast.error(text().chatConnectError);
     }
   }
 
@@ -203,6 +100,129 @@ export class MessageController {
 
   getCurrentChatId(): number | null {
     return this.currentChatId;
+  }
+
+  private reconnect(chatId: number): void {
+    if (this.currentChatId !== chatId) return;
+    window.setTimeout(() => {
+      if (this.currentChatId !== chatId || webSocketService.isConnected()) return;
+      this.connectToChat(chatId, true).catch(() => undefined);
+    }, 800);
+  }
+
+  private me(): number {
+    const { user } = store.getState();
+    return Number((user as { id?: number } | null)?.id || 0);
+  }
+
+  private showHistory(messages: Message[]): void {
+    const chatId = this.currentChatId;
+    if (!chatId) return;
+    const foreign = messages.some((item) => item.chat_id && item.chat_id !== chatId);
+    if (foreign) return;
+    store.set(`messagesByChat.${chatId}`, [...messages].sort(byTime));
+    window.clearTimeout(this.loaderTimer);
+    store.set("isLoadingMessages", false);
+    if (!document.hidden) ChatController.markRead(chatId).catch(() => undefined);
+  }
+
+  private showControl(event: { type: string; chatId: number; title?: string }): void {
+    if (event.type === "chat-updated" && event.title) {
+      const { title } = event;
+      store.set(
+        "chats",
+        store
+          .getState()
+          .chats.map((chat: Chat) => (chat.id === event.chatId ? { ...chat, title } : chat))
+      );
+      return;
+    }
+    if (event.type !== "chat-deleted") return;
+    store.set(
+      "chats",
+      store.getState().chats.filter((chat: Chat) => chat.id !== event.chatId)
+    );
+    if (this.currentChatId !== event.chatId) return;
+    this.disconnectFromChat();
+    store.set("selectedChatId", undefined);
+    store.set("isLoadingMessages", false);
+  }
+
+  private showTranslation(update: { id: number; translation: string; chat_id?: number }): void {
+    const chatId = update.chat_id || this.currentChatId;
+    if (!chatId) return;
+    const prev = store.getState().messagesByChat[chatId] || [];
+    if (prev.some((item) => item.id === update.id)) {
+      store.set(
+        `messagesByChat.${chatId}`,
+        prev.map((item) =>
+          item.id === update.id ? { ...item, translation: update.translation } : item
+        )
+      );
+    }
+    const last = prev[prev.length - 1];
+    if (last && last.id !== update.id) return;
+    store.set(
+      "chats",
+      store.getState().chats.map((chat: Chat) => {
+        if (chat.id !== chatId || !chat.last_message) return chat;
+        return {
+          ...chat,
+          last_message: { ...chat.last_message, translation: update.translation },
+        };
+      })
+    );
+  }
+
+  private showMessage(message: Message): void {
+    const chatId = message.chat_id;
+    const known = store.getState().chats.some((chat) => chat.id === chatId);
+    if (!known) {
+      ChatController.getChats({ silent: true }).catch(() => undefined);
+      return;
+    }
+    const thread = store.getState().messagesByChat[chatId] || [];
+    if (thread.some((item) => item.id === message.id)) return;
+    const mine = message.user_id === this.me();
+    const open = this.currentChatId === chatId && !document.hidden;
+    store.set(
+      "chats",
+      store.getState().chats.map((chat: Chat) => {
+        if (chat.id !== chatId) return chat;
+        let unread = chat.unread_count;
+        if (open) unread = 0;
+        else if (!mine) unread += 1;
+        return this.withPreview(chat, message, unread);
+      })
+    );
+    if (this.currentChatId !== chatId) {
+      if (!mine) this.notify(chatId, message);
+      return;
+    }
+    const prev = store.getState().messagesByChat[chatId] || [];
+    store.set(`messagesByChat.${chatId}`, [...prev, message].sort(byTime));
+    if (mine) return;
+    if (document.hidden) this.notify(chatId, message);
+    else ChatController.markRead(chatId).catch(() => undefined);
+  }
+
+  private withPreview(chat: Chat, message: Message, unread: number): Chat {
+    return {
+      ...chat,
+      unread_count: unread,
+      last_message: {
+        user: chat.last_message?.user || blankUser,
+        time: message.time,
+        content: message.content,
+        translation: message.translation || "",
+        user_id: message.user_id,
+      },
+    };
+  }
+
+  private notify(chatId: number, message: Message): void {
+    const chat = store.getState().chats.find((item) => item.id === chatId);
+    alertNewMessage(chatId, chat?.title || "URUS", "", message.content, message.translation);
   }
 }
 

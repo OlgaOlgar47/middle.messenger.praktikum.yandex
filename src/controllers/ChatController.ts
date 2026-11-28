@@ -48,12 +48,13 @@ export const ChatController = {
     }
   },
 
-  async createChat(title: string): Promise<void> {
+  async createChat(login: string): Promise<number> {
     try {
-      const data: CreateChatData = { title };
-      await chatsAPI.createChat(data);
-      Toast.success(text().chatCreated);
+      const data: CreateChatData = { login };
+      const created = await chatsAPI.createChat(data);
+      if (!created.existing) Toast.success(text().chatCreated);
       await this.getChats();
+      return created.id;
     } catch (error) {
       Toast.error(errorText(error, text().chatCreateError));
       throw error;
@@ -64,7 +65,7 @@ export const ChatController = {
     try {
       const data: AddUserToChatData = { users: [userId], chatId };
       await chatsAPI.addUsersToChat(data);
-      Toast.success("Пользователь добавлен в чат");
+      Toast.success(text().userAdded);
     } catch (error) {
       Toast.error(errorText(error, text().addUserError));
       throw error;
@@ -96,7 +97,7 @@ export const ChatController = {
     try {
       const data: DeleteUserFromChatData = { users: [userId], chatId };
       await chatsAPI.deleteUsersFromChat(data);
-      Toast.success("Пользователь удален из чата");
+      Toast.success(text().userRemoved);
     } catch (error) {
       Toast.error(errorText(error, text().removeUserError));
       throw error;
@@ -147,7 +148,7 @@ export const ChatController = {
 
   clearUnread(chatId: number): void {
     dismissAlert(chatId);
-    const chats = Store.getState().chats;
+    const { chats } = Store.getState();
     if (!chats.some((chat) => chat.id === chatId && chat.unread_count > 0)) return;
     Store.set(
       "chats",

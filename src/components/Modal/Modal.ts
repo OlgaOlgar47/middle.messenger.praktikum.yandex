@@ -8,6 +8,7 @@ import styles from "./Modal.module.sass";
 export type UserSuggestion = {
   login: string;
   name: string;
+  avatar?: string;
   disabled?: boolean;
   hint?: string;
 };
@@ -28,6 +29,7 @@ interface ModalProps extends BaseProps {
   suggestions?: UserSuggestion[];
   suggestEmpty?: string;
   pickHint?: string;
+  pickCreates?: boolean;
   input?: Input;
   submitButton?: Button;
   cancelButton?: Button;
@@ -94,6 +96,11 @@ export class Modal extends Block<ModalProps> {
 
   private handleBackdropClick(e: Event) {
     const target = e.target as HTMLElement;
+    if (target.closest('[data-action="close"]')) {
+      e.preventDefault();
+      this.handleClose();
+      return;
+    }
     const pick = target.closest("[data-login]") as HTMLButtonElement | null;
     if (pick) {
       if (!pick.disabled) this.pickLogin(pick.getAttribute("data-login") || "");
@@ -118,6 +125,11 @@ export class Modal extends Block<ModalProps> {
     );
     if (!item) return;
     this.chosenLogin = login;
+    if (this.props.pickCreates) {
+      this.props.onSubmit?.(login);
+      this.handleClose();
+      return;
+    }
     const input = this.element?.querySelector(
       'input[name="modalInput"]'
     ) as HTMLInputElement | null;
@@ -167,7 +179,8 @@ export class Modal extends Block<ModalProps> {
   }
 
   private handleClose() {
-    this.detachEvents(); // Удаляем все обработчики событий
+    if (!this.props.isOpen) return;
+    this.detachEvents();
     this.setProps({ isOpen: false });
 
     const modalElement = this.element;
@@ -273,11 +286,14 @@ export class Modal extends Block<ModalProps> {
         const selected = item.login === this.chosenLogin ? "{{styles.isSelected}}" : "";
         const disabled = item.disabled ? "disabled" : "";
         const name = item.name
-          ? `<span class="{{styles.suggestName}}">(${escapeHtml(item.name)})</span>`
+          ? `<span class="{{styles.suggestName}}">${escapeHtml(item.name)}</span>`
           : "";
         const hint = item.hint
           ? `<span class="{{styles.suggestHint}}">${escapeHtml(item.hint)}</span>`
           : "";
+        const photo = item.avatar || "/images/avatar-placeholder.svg";
+        const label =
+          name || `<span class="{{styles.suggestName}}">${escapeHtml(item.login)}</span>`;
         return `
           <li>
             <button
@@ -286,8 +302,10 @@ export class Modal extends Block<ModalProps> {
               data-login="${escapeHtml(item.login)}"
               ${disabled}
             >
-              <span class="{{styles.suggestLogin}}">${escapeHtml(item.login)}</span>
-              ${name}
+              <img class="{{styles.suggestAvatar}}" src="${escapeHtml(photo)}" alt="" />
+              <span class="{{styles.suggestText}}">
+                ${label}
+              </span>
               ${hint}
             </button>
           </li>

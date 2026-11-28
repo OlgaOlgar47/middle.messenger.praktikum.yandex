@@ -3,7 +3,7 @@ import { Input } from "@/components/Input";
 import { Button } from "@/components/Button";
 import { Modal, type UserSuggestion } from "@/components/Modal";
 import { usersAPI } from "@/api/users";
-import type { BaseProps, Chat, ChatUser, Message, User } from "@/types";
+import type { BaseProps, Chat, Message } from "@/types";
 import { router } from "@/App";
 import { ChatController } from "@/controllers/ChatController";
 import { messageController } from "@/controllers/MessageController";
@@ -16,6 +16,12 @@ import { webSocketService } from "@/services/WebSocketService";
 
 import styles from "./ChatList.module.sass";
 
+const sendIcon = [
+  '<svg viewBox="0 0 24 24" aria-hidden="true">',
+  '<path fill="currentColor" d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/>',
+  "</svg>",
+].join("");
+
 interface ChatListProps extends BaseProps {
   chats?: Chat[];
   messages?: Message[];
@@ -24,10 +30,6 @@ interface ChatListProps extends BaseProps {
   sendButton?: Button;
   createChatButton?: Button;
   createChatModal?: Modal;
-  addUserButton?: Button;
-  addUserModal?: Modal;
-  removeUserButton?: Button;
-  removeUserModal?: Modal;
   renameChatModal?: Modal;
   deleteChatModal?: Modal;
   chatMenuButton?: Button;
@@ -37,7 +39,6 @@ interface ChatListProps extends BaseProps {
   searchQuery?: string;
   notice?: string;
   localeTick?: string;
-  membersTick?: string;
   revealTick?: number;
   readTick?: number;
 }
@@ -56,17 +57,15 @@ function localeTag(): string {
   return getLocale() === "es" ? "es-UY" : "ru-RU";
 }
 
-function personName(user: Pick<User, "first_name" | "second_name">): string {
-  return [user.first_name, user.second_name].filter(Boolean).join(" ").trim();
-}
-
-function memberLabel(user: ChatUser): string {
+function memberLabel(user: { first_name: string; second_name: string; login: string }): string {
   const named = [user.first_name, user.second_name].filter(Boolean).join(" ").trim();
-  return user.display_name || named || user.login;
+  return named || user.login;
 }
 
-function avatarLetter(title: string): string {
-  return Array.from(title.trim())[0] || "?";
+function contactPhoto(chat?: Chat): string {
+  const path = chat?.peer?.avatar || chat?.avatar;
+  if (path) return resourceUrl(path);
+  return "/images/avatar-placeholder.svg";
 }
 
 function scriptOf(value: string): "ru" | "es" | "" {
@@ -105,10 +104,6 @@ export class ChatList extends Block<ChatListProps> {
 
   private notice = "";
 
-  private members: ChatUser[] = [];
-
-  private membersLoadedFor: number | undefined;
-
   private revealedIds = new Set<number>();
 
   private readUpTo = 0;
@@ -141,9 +136,11 @@ export class ChatList extends Block<ChatListProps> {
         className: styles.messageInput,
       }),
       sendButton: new Button({
-        label: copy.send,
+        label: "",
+        ariaLabel: copy.send,
         type: "button",
         className: styles.sendButton,
+        icon: sendIcon,
         onClick: (event: Event) => {
           event.preventDefault();
           this.handleSendMessage();
@@ -159,11 +156,14 @@ export class ChatList extends Block<ChatListProps> {
       }),
       createChatModal: new Modal({
         title: copy.createChatTitle,
-        inputLabel: copy.chatName,
-        inputPlaceholder: copy.chatNamePlaceholder,
+        inputLabel: copy.personField,
+        inputPlaceholder: copy.userLoginPlaceholder,
         submitButtonLabel: copy.create,
         buttonType: "add",
-        onSubmit: (title: string) => this.handleCreateChat(title),
+        pickHint: copy.pickFromList,
+        pickCreates: true,
+        onQuery: (value: string) => this.handleUserQuery(value),
+        onSubmit: (login: string) => this.handleCreateChat(login),
       }),
       chatMenuButton: new Button({
         label: "⋮",
@@ -175,24 +175,6 @@ export class ChatList extends Block<ChatListProps> {
           event.stopPropagation();
           this.toggleChatMenu();
         },
-      }),
-      addUserModal: new Modal({
-        title: copy.addUserTitle,
-        inputLabel: copy.userLogin,
-        inputPlaceholder: copy.userLoginPlaceholder,
-        submitButtonLabel: copy.add,
-        buttonType: "add",
-        pickHint: copy.pickFromList,
-        onQuery: (value: string) => this.handleUserQuery(value),
-        onSubmit: (login: string) => this.handleAddUser(login),
-      }),
-      removeUserModal: new Modal({
-        title: copy.removeUserTitle,
-        inputLabel: copy.userLogin,
-        inputPlaceholder: copy.userLoginPlaceholder,
-        submitButtonLabel: copy.remove,
-        buttonType: "remove",
-        onSubmit: (login: string) => this.handleRemoveUser(login),
       }),
       renameChatModal: new Modal({
         title: copy.renameChatTitle,
@@ -229,6 +211,7 @@ export class ChatList extends Block<ChatListProps> {
     window.addEventListener("urus-open-chat", this.openFromAlert);
     webSocketService.onIncoming(this.onIncoming);
     webSocketService.onRead(this.onRead);
+    webSocketService.connectFeed();
   }
 
   public updateFields() {}
@@ -239,6 +222,7 @@ export class ChatList extends Block<ChatListProps> {
     document.removeEventListener("visibilitychange", this.refreshChats);
     window.removeEventListener("click", this.askAlerts);
     window.removeEventListener("urus-open-chat", this.openFromAlert);
+    webSocketService.disconnectFeed();
     this.detachDocumentEvents();
   }
 
@@ -265,9 +249,11 @@ export class ChatList extends Block<ChatListProps> {
       return;
     }
     if (!event.update) {
-      const chats = store.getState().chats.map((chat) =>
-        chat.id === event.chatId ? { ...chat, unread_count: chat.unread_count + 1 } : chat
-      );
+      const chats = store
+        .getState()
+        .chats.map((chat) =>
+          chat.id === event.chatId ? { ...chat, unread_count: chat.unread_count + 1 } : chat
+        );
       store.set("chats", chats);
     }
     alertNewMessage(event.chatId, event.title, event.author, event.content, event.translation);
@@ -306,9 +292,31 @@ export class ChatList extends Block<ChatListProps> {
       const before = store.getState().chats;
       const chats = await ChatController.getChats({ silent: true });
       this.noticeChats(before, chats);
+      this.syncOpenChat(chats);
     };
     run().catch(() => undefined);
   };
+
+  private syncOpenChat(chats: Chat[]): void {
+    const selected = store.getState().selectedChatId;
+    if (!selected) return;
+    if (!chats.some((chat) => chat.id === selected)) {
+      this.closeChat();
+      return;
+    }
+    const remote = chats.find((chat) => chat.id === selected)?.last_message;
+    const loaded = store.getState().messagesByChat[selected] || [];
+    const last = loaded[loaded.length - 1];
+    if (!remote) return;
+    const same =
+      last &&
+      last.time === remote.time &&
+      last.content === remote.content &&
+      (last.translation || "") === (remote.translation || "");
+    if (same) return;
+    if (webSocketService.isConnected()) webSocketService.getOldMessages(0);
+    else messageController.connectToChat(selected).catch(() => undefined);
+  }
 
   private applyLocale(): void {
     const copy = text();
@@ -320,26 +328,15 @@ export class ChatList extends Block<ChatListProps> {
       value: this.fieldValue(message),
     });
     (this.children.createChatButton as Button).setProps({ label: copy.createChat });
-    (this.children.sendButton as Button).setProps({ label: copy.send });
+    (this.children.sendButton as Button).setProps({ ariaLabel: copy.send });
     (this.children.chatMenuButton as Button).setProps({ ariaLabel: copy.chatMenu });
-    this.applyModal(this.children.createChatModal as Modal, {
+    const createModal = this.children.createChatModal as Modal;
+    createModal.setProps({ pickHint: copy.pickFromList });
+    this.applyModal(createModal, {
       title: copy.createChatTitle,
-      inputLabel: copy.chatName,
-      inputPlaceholder: copy.chatNamePlaceholder,
+      inputLabel: copy.personField,
+      inputPlaceholder: copy.userLoginPlaceholder,
       submitButtonLabel: copy.create,
-    });
-    (this.children.addUserModal as Modal).setProps({ pickHint: copy.pickFromList });
-    this.applyModal(this.children.addUserModal as Modal, {
-      title: copy.addUserTitle,
-      inputLabel: copy.userLogin,
-      inputPlaceholder: copy.userLoginPlaceholder,
-      submitButtonLabel: copy.add,
-    });
-    this.applyModal(this.children.removeUserModal as Modal, {
-      title: copy.removeUserTitle,
-      inputLabel: copy.userLogin,
-      inputPlaceholder: copy.userLoginPlaceholder,
-      submitButtonLabel: copy.remove,
     });
     this.applyModal(this.children.renameChatModal as Modal, {
       title: copy.renameChatTitle,
@@ -384,27 +381,16 @@ export class ChatList extends Block<ChatListProps> {
   }
 
   private openCreateChatModal() {
-    (this.children.createChatModal as Modal)?.open();
-  }
-
-  private openAddUserModal() {
-    if (!this.props.selectedChatId) {
-      return;
-    }
     window.clearTimeout(this.suggestTimer);
     this.suggestQuery = "";
-    (this.children.addUserModal as Modal)?.open();
+    (this.children.createChatModal as Modal)?.open();
+    this.loadSuggestions("").catch(() => undefined);
   }
 
   private handleUserQuery(value: string): void {
     window.clearTimeout(this.suggestTimer);
     const query = value.trim();
     this.suggestQuery = query;
-    const modal = this.children.addUserModal as Modal;
-    if (!query) {
-      modal.setSuggestions([]);
-      return;
-    }
     this.suggestTimer = window.setTimeout(() => {
       this.loadSuggestions(query).catch(() => undefined);
     }, 250);
@@ -413,25 +399,13 @@ export class ChatList extends Block<ChatListProps> {
   private async loadSuggestions(query: string): Promise<void> {
     const users = await usersAPI.searchUsers(query);
     if (this.suggestQuery !== query) return;
-    const members = new Set(this.members.map((user) => user.login.toLowerCase()));
-    const suggestions: UserSuggestion[] = users.map((user) => {
-      const inChat = members.has(user.login.toLowerCase());
-      return {
-        login: user.login,
-        name: personName(user),
-        disabled: inChat,
-        hint: inChat ? text().inChat : "",
-      };
-    });
+    const suggestions: UserSuggestion[] = users.map((user) => ({
+      login: user.login,
+      name: memberLabel(user),
+      avatar: user.avatar ? resourceUrl(user.avatar) : "/images/avatar-placeholder.svg",
+    }));
     const empty = suggestions.length === 0 ? text().nobodyFound : "";
-    (this.children.addUserModal as Modal).setSuggestions(suggestions, empty);
-  }
-
-  private openRemoveUserModal() {
-    if (!this.props.selectedChatId) {
-      return;
-    }
-    (this.children.removeUserModal as Modal)?.open();
+    (this.children.createChatModal as Modal).setSuggestions(suggestions, empty);
   }
 
   private openRenameModal() {
@@ -465,58 +439,12 @@ export class ChatList extends Block<ChatListProps> {
     }
   }
 
-  private async handleCreateChat(title: string) {
+  private async handleCreateChat(login: string) {
     try {
-      await ChatController.createChat(title);
+      const chatId = await ChatController.createChat(login);
+      this.selectChat(chatId);
     } catch (error) {
       console.error("Ошибка создания чата:", error);
-    }
-  }
-
-  private hasMember(login: string): boolean {
-    return this.members.some((user) => user.login === login);
-  }
-
-  private showNotice(message: string): void {
-    this.notice = message;
-    this.setProps({ notice: message });
-  }
-
-  private async loadMembers(chatId: number): Promise<void> {
-    try {
-      const users = await ChatController.getChatUsers(chatId);
-      if (this.props.selectedChatId !== chatId) {
-        return;
-      }
-      this.members = users;
-      this.membersLoadedFor = chatId;
-      this.setProps({
-        membersTick: `${chatId}:${users.map((user) => user.id).join(",")}`,
-      });
-    } catch (error) {
-      if (this.props.selectedChatId === chatId) {
-        this.members = [];
-        this.membersLoadedFor = undefined;
-      }
-      console.error("Ошибка загрузки участников:", error);
-    }
-  }
-
-  private async handleAddUser(login: string) {
-    const { selectedChatId } = this.props;
-    if (!selectedChatId) {
-      return;
-    }
-    if (this.membersLoadedFor === selectedChatId && this.hasMember(login)) {
-      this.showNotice(text().alreadyInChat);
-      return;
-    }
-    try {
-      await ChatController.addUsersToChat(selectedChatId, [login]);
-      this.showNotice(text().userAdded);
-      await this.loadMembers(selectedChatId);
-    } catch (error) {
-      console.error("Ошибка добавления пользователя:", error);
     }
   }
 
@@ -542,24 +470,6 @@ export class ChatList extends Block<ChatListProps> {
       this.closeChat();
     } catch (error) {
       console.error("Ошибка удаления чата:", error);
-    }
-  }
-
-  private async handleRemoveUser(login: string) {
-    const { selectedChatId } = this.props;
-    if (!selectedChatId) {
-      return;
-    }
-    if (this.membersLoadedFor === selectedChatId && !this.hasMember(login)) {
-      this.showNotice(text().notInChat);
-      return;
-    }
-    try {
-      await ChatController.removeUserFromChatByLogin(selectedChatId, login);
-      this.showNotice(text().userRemoved);
-      await this.loadMembers(selectedChatId);
-    } catch (error) {
-      console.error("Ошибка удаления пользователя:", error);
     }
   }
 
@@ -609,8 +519,6 @@ export class ChatList extends Block<ChatListProps> {
   private closeChat() {
     messageController.disconnectFromChat();
     this.notice = "";
-    this.members = [];
-    this.membersLoadedFor = undefined;
     this.revealedIds.clear();
     this.closeChatMenu();
     store.set("selectedChatId", undefined);
@@ -625,8 +533,6 @@ export class ChatList extends Block<ChatListProps> {
   private async selectChat(chatId: number) {
     messageController.disconnectFromChat();
     this.notice = "";
-    this.members = [];
-    this.membersLoadedFor = undefined;
     this.revealedIds.clear();
     this.readUpTo = 0;
     this.closeChatMenu();
@@ -642,7 +548,6 @@ export class ChatList extends Block<ChatListProps> {
       notice: "",
     });
 
-    this.loadMembers(chatId);
     ChatController.markRead(chatId).catch(() => undefined);
 
     const messageList = this.element?.querySelector(`.${styles.messageList}`);
@@ -684,15 +589,7 @@ export class ChatList extends Block<ChatListProps> {
   private bindMenuListeners(): void {
     const onMenu = (event: Event) => {
       const target = event.target as HTMLElement;
-      if (target.id === "add-user-button" || target.closest("#add-user-button")) {
-        event.preventDefault();
-        this.closeChatMenu();
-        this.openAddUserModal();
-      } else if (target.id === "remove-user-button" || target.closest("#remove-user-button")) {
-        event.preventDefault();
-        this.closeChatMenu();
-        this.openRemoveUserModal();
-      } else if (target.id === "rename-chat-button" || target.closest("#rename-chat-button")) {
+      if (target.id === "rename-chat-button" || target.closest("#rename-chat-button")) {
         event.preventDefault();
         this.closeChatMenu();
         this.openRenameModal();
@@ -817,9 +714,7 @@ export class ChatList extends Block<ChatListProps> {
         const countLabel = chat.unread_count > 99 ? "99+" : String(chat.unread_count);
         const badge = `<div class="${styles.unread}">${countLabel}</div>`;
         const unread = chat.unread_count > 0 ? badge : "";
-        const avatar = chat.avatar
-          ? `<img src="${escapeHtml(resourceUrl(chat.avatar))}" alt="" />`
-          : `<span>${escapeHtml(avatarLetter(chat.title))}</span>`;
+        const avatar = `<img src="${escapeHtml(contactPhoto(chat))}" alt="" />`;
 
         return `
           <li class="${styles.chatItem} ${active}" data-chat-id="${chat.id}">
@@ -836,14 +731,6 @@ export class ChatList extends Block<ChatListProps> {
         `;
       })
       .join("");
-  }
-
-  private renderMembers(): string {
-    if (this.membersLoadedFor !== this.props.selectedChatId || this.members.length === 0) {
-      return "";
-    }
-    const names = this.members.map((user) => escapeHtml(memberLabel(user))).join(", ");
-    return `<p class="${styles.members}">${escapeHtml(text().members)}: ${names}</p>`;
   }
 
   private renderNotice(): string {
@@ -899,7 +786,9 @@ export class ChatList extends Block<ChatListProps> {
               ${source}
               ${hint}
               <div class="${styles.messageMeta}">
-                <span class="${styles.messageTime}">${escapeHtml(this.formatClock(message.time))}</span>
+                <span class="${styles.messageTime}">
+                  ${escapeHtml(this.formatClock(message.time))}
+                </span>
                 ${this.readMark(mine, message.id)}
               </div>
             </div>
@@ -931,20 +820,25 @@ export class ChatList extends Block<ChatListProps> {
           class="{{styles.backChat}}"
           id="back-to-chats"
           aria-label="${escapeHtml(copy.back)}"
-        ><svg class="{{styles.backIcon}}" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.25 6 8.75 12l6.5 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        >
+          <svg class="{{styles.backIcon}}" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M15.25 6 8.75 12l6.5 6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+        <img class="{{styles.headerAvatar}}" src="${escapeHtml(contactPhoto(selected))}" alt="" />
         <div class="{{styles.chatHeading}}">
           <div class="{{styles.chatTitle}}">${escapeHtml(title)}</div>
-          ${this.renderMembers()}
         </div>
         <div class="{{styles.chatMenu}}">
           {{{chatMenuButton}}}
           <div class="{{styles.chatMenuDropdown}}" style="display: none;">
-            <button type="button" class="{{styles.menuItem}}" id="add-user-button">
-              ${escapeHtml(copy.addUser)}
-            </button>
-            <button type="button" class="{{styles.menuItem}}" id="remove-user-button">
-              ${escapeHtml(copy.removeUser)}
-            </button>
             <button type="button" class="{{styles.menuItem}}" id="rename-chat-button">
               ${escapeHtml(copy.renameChat)}
             </button>
@@ -1022,8 +916,6 @@ export class ChatList extends Block<ChatListProps> {
         </div>
       </div>
       {{{createChatModal}}}
-      {{{addUserModal}}}
-      {{{removeUserModal}}}
       {{{renameChatModal}}}
       {{{deleteChatModal}}}
     `;

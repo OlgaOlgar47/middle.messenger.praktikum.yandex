@@ -5,6 +5,14 @@ export interface Chat {
   title: string;
   avatar: string | null;
   unread_count: number;
+  peer?: {
+    id: number;
+    first_name: string;
+    second_name: string;
+    display_name: string;
+    login: string;
+    avatar: string | null;
+  } | null;
   last_message: {
     user: {
       first_name: string;
@@ -22,7 +30,7 @@ export interface Chat {
 }
 
 export interface CreateChatData {
-  title: string;
+  login: string;
 }
 
 export interface AddUserToChatData {
@@ -58,7 +66,7 @@ export class ChatsAPI {
     return this.http.get("/chats", { data: { _: Date.now() } });
   }
 
-  createChat(data: CreateChatData): Promise<{ id: number }> {
+  createChat(data: CreateChatData): Promise<{ id: number; existing?: boolean }> {
     return this.http.post("/chats", { data });
   }
 

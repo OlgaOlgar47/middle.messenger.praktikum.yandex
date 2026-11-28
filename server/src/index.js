@@ -16,6 +16,7 @@ const FILE_LIMIT = 5 * 1024 * 1024;
 const rooms = new Map();
 const userSockets = new Map();
 const socketChats = new WeakMap();
+const feeds = new Map();
 
 function hashPassword(password) {
   const salt = randomBytes(16).toString("hex");
@@ -179,6 +180,29 @@ function unreadCount(chatId, userId) {
   return row.count;
 }
 
+function chatPeer(chatId, userId) {
+  const row = db
+    .prepare(
+      `SELECT users.id, users.first_name, users.second_name,
+              users.display_name, users.login, users.avatar
+       FROM users
+       JOIN chat_users ON chat_users.user_id = users.id
+       WHERE chat_users.chat_id = ? AND users.id != ?
+       ORDER BY users.id ASC
+       LIMIT 1`
+    )
+    .get(chatId, userId);
+  if (!row) return null;
+  return {
+    id: row.id,
+    first_name: row.first_name,
+    second_name: row.second_name,
+    display_name: row.display_name || "",
+    login: row.login,
+    avatar: row.avatar,
+  };
+}
+
 function memberRole(chatId, userId) {
   const row = db
     .prepare("SELECT role FROM chat_users WHERE chat_id = ? AND user_id = ?")
@@ -212,6 +236,7 @@ function chatList(userId) {
         title: chat.title,
         avatar: chat.avatar,
         unread_count: unreadCount(chat.id, userId),
+        peer: chatPeer(chat.id, userId),
         last_message: message
           ? {
               user: {
@@ -388,7 +413,12 @@ async function searchUsers(req, res) {
   const login = String(body.login || "")
     .trim()
     .toLowerCase();
-  if (!login) return send(res, 200, []);
+  if (!login) {
+    const people = db
+      .prepare("SELECT * FROM users WHERE id != ? ORDER BY login ASC LIMIT 30")
+      .all(user.id);
+    return send(res, 200, people.map(publicUser));
+  }
   const exact = db
     .prepare("SELECT * FROM users WHERE id != ? AND lower(login) = ?")
     .get(user.id, login);
@@ -415,21 +445,43 @@ function getChats(req, res) {
   return send(res, 200, chatList(user.id));
 }
 
+function personTitle(person) {
+  const named = [person.first_name, person.second_name].filter(Boolean).join(" ").trim();
+  return String(person.display_name || named || person.login).slice(0, 100);
+}
+
 async function createChat(req, res) {
   const user = sessionUser(req);
   if (!user) return fail(res, 401, "Cookie is not valid");
   const body = await readJson(req);
-  const title = String(body.title || "").trim();
-  if (!title) return fail(res, 400, "title is empty, but required");
+  const login = String(body.login || "")
+    .trim()
+    .toLowerCase();
+  if (!login) return fail(res, 400, "Login is empty");
+  const person = db
+    .prepare("SELECT * FROM users WHERE id != ? AND lower(login) = ?")
+    .get(user.id, login);
+  if (!person) return fail(res, 400, "User not found");
+  const existing = db
+    .prepare(
+      `SELECT chats.id FROM chats
+       JOIN chat_users AS mine
+         ON mine.chat_id = chats.id AND mine.user_id = ?
+       JOIN chat_users AS theirs
+         ON theirs.chat_id = chats.id AND theirs.user_id = ?
+       LIMIT 1`
+    )
+    .get(user.id, person.id);
+  if (existing) return send(res, 200, { id: existing.id, existing: true });
   const created = db
-    .prepare("INSERT INTO chats (title, avatar, created_by, created_at) VALUES (?, NULL, ?, ?)")
-    .run(title, user.id, now());
+    .prepare("INSERT INTO chats (title, avatar, created_by, created_at) VALUES (?, ?, ?, ?)")
+    .run(personTitle(person), person.avatar, user.id, now());
   const id = Number(created.lastInsertRowid);
-  db.prepare("INSERT INTO chat_users (chat_id, user_id, role) VALUES (?, ?, 'admin')").run(
-    id,
-    user.id
-  );
-  return send(res, 200, { id });
+  const insert = db.prepare("INSERT INTO chat_users (chat_id, user_id, role) VALUES (?, ?, ?)");
+  insert.run(id, user.id, "admin");
+  insert.run(id, person.id, "regular");
+  emitFeed(person.id, { type: "chats-refresh" });
+  return send(res, 200, { id, existing: false });
 }
 
 async function updateChat(req, res) {
@@ -441,7 +493,9 @@ async function updateChat(req, res) {
   const title = String(body.title || "").trim().slice(0, 100);
   if (!title) return fail(res, 400, "title is empty, but required");
   db.prepare("UPDATE chats SET title = ? WHERE id = ?").run(title, chatId);
-  broadcast(chatId, { type: "chat-updated", chatId, title });
+  const updated = { type: "chat-updated", chatId, title };
+  broadcast(chatId, updated);
+  emitMembers(chatId, updated);
   return send(res, 200, "OK");
 }
 
@@ -451,7 +505,9 @@ async function deleteChat(req, res) {
   const body = await readJson(req);
   const chatId = Number(body.chatId);
   if (!memberRole(chatId, user.id)) return fail(res, 403, "You are not a chat member");
-  broadcast(chatId, { type: "chat-deleted", chatId });
+  const removed = { type: "chat-deleted", chatId };
+  broadcast(chatId, removed);
+  emitMembers(chatId, removed);
   const room = rooms.get(chatId);
   if (room) {
     [...room].forEach((socket) => socket.close());
@@ -467,12 +523,18 @@ async function addUsers(req, res) {
   const chatId = Number(body.chatId);
   if (!memberRole(chatId, user.id)) return fail(res, 403, "You are not a chat member");
   const ids = Array.isArray(body.users) ? body.users.map(Number) : [];
+  const rows = db
+    .prepare("SELECT user_id FROM chat_users WHERE chat_id = ? AND user_id != ?")
+    .all(chatId, user.id);
+  const existing = new Set(rows.map((row) => row.user_id));
   const insert = db.prepare(
     "INSERT OR IGNORE INTO chat_users (chat_id, user_id, role) VALUES (?, ?, 'regular')"
   );
-  ids.forEach((id) => {
-    if (findUserById(id)) insert.run(chatId, id);
-  });
+  const newcomers = ids.filter((id) => id !== user.id && !existing.has(id) && findUserById(id));
+  if (existing.size + newcomers.length > 1) {
+    return fail(res, 400, "Chat already has a person");
+  }
+  newcomers.forEach((id) => insert.run(chatId, id));
   return send(res, 200, "OK");
 }
 
@@ -542,17 +604,23 @@ function othersReadId(chatId, userId) {
 function pushReadState(chatId) {
   const members = db.prepare("SELECT user_id FROM chat_users WHERE chat_id = ?").all(chatId);
   members.forEach((member) => {
-    const sockets = userSockets.get(member.user_id);
-    if (!sockets) return;
     const payload = JSON.stringify({
       type: "read",
       chatId: Number(chatId),
       messageId: othersReadId(chatId, member.user_id),
     });
-    sockets.forEach((socket) => {
-      if (socketChats.get(socket) === Number(chatId) && socket.readyState === 1) {
-        socket.send(payload);
-      }
+    const sockets = userSockets.get(member.user_id);
+    if (sockets) {
+      sockets.forEach((socket) => {
+        if (socketChats.get(socket) === Number(chatId) && socket.readyState === 1) {
+          socket.send(payload);
+        }
+      });
+    }
+    const live = feeds.get(member.user_id);
+    if (!live) return;
+    live.forEach((socket) => {
+      if (socket.readyState === 1) socket.send(payload);
     });
   });
 }
@@ -652,7 +720,7 @@ function notifyOthers(chatId, senderId, content, translation, update) {
   members.forEach((member) => {
     if (member.user_id === senderId) return;
     const sockets = userSockets.get(member.user_id);
-    if (!sockets) return;
+    if (!sockets || feeds.get(member.user_id)?.size) return;
     sockets.forEach((socket) => {
       if (socketChats.get(socket) === Number(chatId)) return;
       if (socket.readyState === 1) socket.send(payload);
@@ -694,7 +762,7 @@ async function handleSocketMessage(socket, chatId, userId, raw) {
     )
     .run(chatId, userId, content, time);
   const messageId = Number(saved.lastInsertRowid);
-  broadcast(chatId, {
+  const savedMessage = {
     id: messageId,
     user_id: userId,
     chat_id: chatId,
@@ -702,7 +770,9 @@ async function handleSocketMessage(socket, chatId, userId, raw) {
     time,
     content,
     translation: "",
-  });
+  };
+  broadcast(chatId, savedMessage);
+  emitMembers(chatId, savedMessage);
   notifyOthers(chatId, userId, content, "", false);
   const source = textLanguage(content);
   const target = recipientLanguage(chatId, userId, source);
@@ -716,12 +786,14 @@ function publishTranslation(messageId, chatId, userId, content, target) {
     .then((translation) => {
       if (!translation) return;
       db.prepare("UPDATE messages SET translation = ? WHERE id = ?").run(translation, messageId);
-      broadcast(chatId, {
+      const translated = {
         type: "message-translated",
         id: messageId,
         chat_id: chatId,
         translation,
-      });
+      };
+      broadcast(chatId, translated);
+      emitMembers(chatId, translated);
       notifyOthers(chatId, userId, content, translation, true);
     })
     .catch((error) => {
@@ -743,6 +815,41 @@ function leaveRoom(socket) {
   });
 }
 
+function joinFeed(userId, socket) {
+  if (!feeds.has(userId)) feeds.set(userId, new Set());
+  feeds.get(userId).add(socket);
+}
+
+function leaveFeed(socket) {
+  feeds.forEach((sockets, userId) => {
+    sockets.delete(socket);
+    if (sockets.size === 0) feeds.delete(userId);
+  });
+}
+
+function emitFeed(userId, payload) {
+  const sockets = feeds.get(userId);
+  if (!sockets) return;
+  const data = JSON.stringify(payload);
+  sockets.forEach((socket) => {
+    if (socket.readyState === 1) socket.send(data);
+  });
+}
+
+function emitMembers(chatId, payload) {
+  const data = JSON.stringify(payload);
+  const members = db
+    .prepare("SELECT user_id FROM chat_users WHERE chat_id = ?")
+    .all(Number(chatId));
+  members.forEach((member) => {
+    const sockets = feeds.get(member.user_id);
+    if (!sockets) return;
+    sockets.forEach((socket) => {
+      if (socket.readyState === 1) socket.send(data);
+    });
+  });
+}
+
 function broadcast(chatId, payload) {
   const room = rooms.get(Number(chatId));
   if (!room) return;
@@ -760,6 +867,16 @@ const sockets = new WebSocketServer({ server });
 
 sockets.on("connection", (socket, req) => {
   const url = new URL(req.url || "/", "http://localhost");
+  if (url.pathname === "/ws/feed") {
+    const user = sessionUser(req);
+    if (!user) {
+      socket.close();
+      return;
+    }
+    joinFeed(user.id, socket);
+    socket.on("close", () => leaveFeed(socket));
+    return;
+  }
   const match = url.pathname.match(/^\/ws\/chats\/(\d+)\/(\d+)\/([^/]+)$/);
   if (!match) {
     socket.close();

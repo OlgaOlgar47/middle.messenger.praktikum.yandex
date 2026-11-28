@@ -8,6 +8,7 @@
 
 
 
+
 .wrapper
   display: flex
   flex: 1
@@ -43,21 +44,20 @@
   flex: 1
   min-width: 0
 
+.headerAvatar
+  width: 40px
+  height: 40px
+  border-radius: 50%
+  object-fit: cover
+  flex-shrink: 0
+  background: #fff
+
 .chatTitle
   margin: 0
   overflow: hidden
   font-size: 18px
   font-weight: 500
   color: $white
-  white-space: nowrap
-  text-overflow: ellipsis
-
-.members
-  margin: 4px 0 0
-  overflow: hidden
-  color: rgb(255 255 255 / 82%)
-  font-size: 12px
-  font-weight: 400
   white-space: nowrap
   text-overflow: ellipsis
 
@@ -151,12 +151,20 @@
   padding: 16px 0
 
 .header .logo
-  width: 148px
+  width: auto
+  max-width: 148px
   height: auto
+  min-width: 0
+  flex: 1 1 auto
   float: none
   user-select: none
 
 .title
+  display: inline-flex
+  align-items: center
+  flex-shrink: 0
+  gap: 4px
+  white-space: nowrap
   font-size: 14px
   font-weight: 500
   color: $dark-gray
@@ -165,6 +173,12 @@
 
   &:hover
     color: $secondary-color
+
+.chevronIcon
+  display: block
+  width: 6px
+  height: 10px
+  flex-shrink: 0
 
 .chatItems
   list-style: none
@@ -331,11 +345,22 @@
     box-shadow: 0 0 0 3px rgb(0 174 239 / 16%)
 
 .messageInputContainer .sendButton
-  width: auto
+  display: inline-flex
+  align-items: center
+  justify-content: center
   flex-shrink: 0
-  height: 44px
-  padding: 0 20px
+  width: 32px
+  height: 32px
+  padding: 0
   border-radius: 999px
+  line-height: 0
+  box-shadow: 0 4px 10px rgb(0 174 239 / 32%)
+
+  svg
+    display: block
+    width: 16px
+    height: 16px
+    margin-left: 1px
 
 .messageList
   list-style: none

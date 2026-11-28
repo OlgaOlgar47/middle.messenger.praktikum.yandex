@@ -10,16 +10,21 @@ export function resourceUrl(filePath?: string | null): string {
   return `${getApiUrl()}/resources${filePath}`;
 }
 
-export function chatSocketUrl(userId: number, chatId: number, authToken: string): string {
+function socketOrigin(): string {
   const api = getApiUrl();
-  let origin: string;
   if (api.startsWith("http://") || api.startsWith("https://")) {
     const url = new URL(api);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    origin = url.origin;
-  } else {
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    origin = `${proto}//${window.location.host}`;
+    return url.origin;
   }
-  return `${origin}/ws/chats/${userId}/${chatId}/${authToken}`;
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}`;
+}
+
+export function chatSocketUrl(userId: number, chatId: number, authToken: string): string {
+  return `${socketOrigin()}/ws/chats/${userId}/${chatId}/${authToken}`;
+}
+
+export function feedSocketUrl(): string {
+  return `${socketOrigin()}/ws/feed`;
 }

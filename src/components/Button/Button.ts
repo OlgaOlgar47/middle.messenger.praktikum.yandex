@@ -10,6 +10,7 @@ export interface ButtonProps extends BaseProps {
   id?: string;
   ariaLabel?: string;
   className?: string;
+  icon?: string;
   onClick?: (e: Event) => void;
 }
 
@@ -35,7 +36,7 @@ export class Button extends Block<ButtonProps> {
         {{#if ariaLabel}}aria-label="{{ariaLabel}}"{{/if}}
         {{#if disabled}}disabled{{/if}}
       >
-        {{label}}
+        {{#if icon}}{{{icon}}}{{else}}{{label}}{{/if}}
       </button>
     `;
   }

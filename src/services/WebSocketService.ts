@@ -1,4 +1,4 @@
-import { chatSocketUrl } from "@/config/api";
+import { chatSocketUrl, feedSocketUrl } from "@/config/api";
 import { getLocale } from "@/locale";
 import type { Message, SendMessageData } from "@/types";
 import store from "@/store/Store";
@@ -6,6 +6,14 @@ import { errorHandler } from "@/utils/errorHandler";
 
 export class WebSocketService {
   private socket: WebSocket | null = null;
+
+  private feed: WebSocket | null = null;
+
+  private feedStopped = true;
+
+  private feedTimer: number | undefined;
+
+  private feedDelay = 1000;
 
   private _chatId: number | null = null;
 
@@ -19,10 +27,15 @@ export class WebSocketService {
     | ((event: { type: string; chatId: number; title?: string }) => void)
     | null = null;
 
-  private onTranslatedCallback: ((event: { id: number; translation: string }) => void) | null =
-    null;
+  private onTranslatedCallback:
+    | ((event: { id: number; translation: string; chat_id?: number }) => void)
+    | null = null;
 
   private onReadCallback: ((event: { chatId: number; messageId: number }) => void) | null = null;
+
+  private onRefreshCallback: (() => void) | null = null;
+
+  private onSocketCloseCallback: ((chatId: number) => void) | null = null;
 
   private onIncomingCallback:
     | ((event: {
@@ -38,46 +51,61 @@ export class WebSocketService {
   constructor() {
     this.handleOpen = this.handleOpen.bind(this);
     this.handleMessage = this.handleMessage.bind(this);
-    this.handleClose = this.handleClose.bind(this);
+    this.handleChatClose = this.handleChatClose.bind(this);
+    this.handleFeedClose = this.handleFeedClose.bind(this);
     this.handleError = this.handleError.bind(this);
   }
 
   // Подключение к WebSocket
   async connect(chatId: number, token: string): Promise<void> {
-    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-      this.disconnect();
-    }
-
+    this.dropChatSocket();
     this._chatId = chatId;
     this._token = token;
-
     const userId = this.getCurrentUserId();
     const wsUrl = chatSocketUrl(userId, chatId, token);
-
-    try {
-      this.socket = new WebSocket(wsUrl);
-      this.socket.addEventListener("open", this.handleOpen);
-      this.socket.addEventListener("message", this.handleMessage);
-      this.socket.addEventListener("close", this.handleClose);
-      this.socket.addEventListener("error", this.handleError);
-    } catch (error) {
-      console.error("Ошибка подключения к WebSocket:", error);
-      throw error;
-    }
+    this.socket = new WebSocket(wsUrl);
+    this.socket.addEventListener("open", this.handleOpen);
+    this.socket.addEventListener("message", this.handleMessage);
+    this.socket.addEventListener("close", this.handleChatClose);
+    this.socket.addEventListener("error", this.handleError);
   }
 
-  // Отключение от WebSocket
+  connectFeed(): void {
+    this.feedStopped = false;
+    if (this.feed && this.feed.readyState !== WebSocket.CLOSED) return;
+    window.clearTimeout(this.feedTimer);
+    this.feed = new WebSocket(feedSocketUrl());
+    this.feed.addEventListener("open", () => {
+      this.feedDelay = 1000;
+    });
+    this.feed.addEventListener("message", this.handleMessage);
+    this.feed.addEventListener("close", this.handleFeedClose);
+  }
+
+  disconnectFeed(): void {
+    this.feedStopped = true;
+    window.clearTimeout(this.feedTimer);
+    if (!this.feed) return;
+    const socket = this.feed;
+    this.feed = null;
+    socket.close();
+  }
+
   disconnect(): void {
-    if (this.socket) {
-      this.socket.removeEventListener("open", this.handleOpen);
-      this.socket.removeEventListener("message", this.handleMessage);
-      this.socket.removeEventListener("close", this.handleClose);
-      this.socket.removeEventListener("error", this.handleError);
-      this.socket.close();
-      this.socket = null;
-    }
+    this.dropChatSocket();
     this._chatId = null;
     this._token = null;
+  }
+
+  private dropChatSocket(): void {
+    const { socket } = this;
+    if (!socket) return;
+    this.socket = null;
+    socket.removeEventListener("open", this.handleOpen);
+    socket.removeEventListener("message", this.handleMessage);
+    socket.removeEventListener("close", this.handleChatClose);
+    socket.removeEventListener("error", this.handleError);
+    socket.close();
   }
 
   sendMessage(message: SendMessageData): void {
@@ -125,6 +153,14 @@ export class WebSocketService {
     this.onReadCallback = callback;
   }
 
+  onRefresh(callback: () => void): void {
+    this.onRefreshCallback = callback;
+  }
+
+  onSocketClose(callback: (chatId: number) => void): void {
+    this.onSocketCloseCallback = callback;
+  }
+
   onIncoming(
     callback: (event: {
       chatId: number;
@@ -165,13 +201,33 @@ export class WebSocketService {
         this.onIncomingCallback?.(data);
       } else if (data.type === "chat-updated" || data.type === "chat-deleted") {
         this.onControlCallback?.(data);
+      } else if (data.type === "chats-refresh") {
+        this.onRefreshCallback?.();
       }
     } catch (error) {
       console.error("Ошибка парсинга сообщения WebSocket:", error);
     }
   }
 
-  private handleClose(): void {}
+  private handleChatClose(event: Event): void {
+    const socket = event.target as WebSocket;
+    if (socket !== this.socket) return;
+    this.socket = null;
+    const chatId = this._chatId;
+    this._chatId = null;
+    this._token = null;
+    if (chatId != null) this.onSocketCloseCallback?.(chatId);
+  }
+
+  private handleFeedClose(event: Event): void {
+    const socket = event.target as WebSocket;
+    if (socket !== this.feed) return;
+    this.feed = null;
+    if (this.feedStopped) return;
+    const wait = this.feedDelay;
+    this.feedDelay = Math.min(this.feedDelay * 2, 15000);
+    this.feedTimer = window.setTimeout(() => this.connectFeed(), wait);
+  }
 
   private handleError(error: Event): void {
     console.error("Ошибка WebSocket:", error);

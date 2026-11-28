@@ -4,6 +4,7 @@
 
 
 
+
 .backdrop
   position: fixed
   top: 0
@@ -71,15 +72,14 @@
   overflow: auto
   border-radius: 16px
   background: $white
-  border: 1px solid $border-color
+  border: 1px solid border-color
   box-shadow: 0 12px 28px $dropdown-shadow
 
 .suggestButton
   width: 100%
   display: flex
-  align-items: baseline
-  flex-wrap: wrap
-  gap: 6px
+  align-items: center
+  gap: 10px
   text-align: left
   border: none
   background: transparent
@@ -98,12 +98,26 @@
 .isSelected
   background: $active-color
 
-.suggestLogin
-  font-weight: 600
-  color: $text-color
+.suggestAvatar
+  width: 36px
+  height: 36px
+  border-radius: 50%
+  object-fit: cover
+  flex-shrink: 0
+  background: $white
+
+.suggestText
+  display: flex
+  flex-direction: column
+  min-width: 0
+  gap: 2px
 
 .suggestName
-  color: $text-medium
+  font-weight: 600
+  color: $text-color
+  overflow: hidden
+  text-overflow: ellipsis
+  white-space: nowrap
 
 .suggestHint
   margin-left: auto

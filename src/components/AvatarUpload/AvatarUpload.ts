@@ -1,4 +1,5 @@
 import { resourceUrl } from "@/config/api";
+import { prepareAvatar } from "@/utils/prepareAvatar";
 import Block from "@/framework/Block";
 import { UserController } from "@/controllers/UserController";
 import type { User } from "@/types";
@@ -30,20 +31,14 @@ export class AvatarUpload extends Block<AvatarUploadProps> {
 
     if (!file) return;
 
-    // Проверяем тип файла
-    if (!file.type.startsWith("image/")) {
-      // Toast.error("Выберите изображение");
-      return;
-    }
+    const isImage = file.type.startsWith("image/") || file.type === "";
+    if (!isImage) return;
 
-    // Проверяем размер файла (максимум 5MB)
-    if (file.size > 5 * 1024 * 1024) {
-      // Toast.error("Размер файла не должен превышать 5MB");
-      return;
-    }
+    const prepared = await prepareAvatar(file);
+    if (prepared.size > 5 * 1024 * 1024) return;
 
     try {
-      await UserController.updateAvatar(file);
+      await UserController.updateAvatar(prepared);
     } catch {
       // Ошибка уже обработана в UserController
     }

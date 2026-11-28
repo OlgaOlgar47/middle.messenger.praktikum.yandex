@@ -11,6 +11,7 @@ import type { State } from "@/store/Store";
 import { LanguageSwitch } from "@/components/LanguageSwitch/LanguageSwitch";
 import { resourceUrl } from "@/config/api";
 import { errorText, onLocale, text } from "@/locale";
+import { prepareAvatar } from "@/utils/prepareAvatar";
 
 import styles from "./Profile.module.sass";
 
@@ -85,20 +86,23 @@ export class Profile extends Block<ProfileProps> {
       return;
     }
 
-    // Проверяем тип файла
-    if (!file.type.startsWith("image/")) {
+    const isImage = file.type.startsWith("image/") || file.type === "";
+    if (!isImage) {
       Toast.error(text().avatarType);
+      target.value = "";
       return;
     }
 
-    // Проверяем размер файла (максимум 5MB)
-    if (file.size > 5 * 1024 * 1024) {
+    const prepared = await prepareAvatar(file);
+    if (prepared.size > 5 * 1024 * 1024) {
       Toast.error(text().avatarSize);
+      target.value = "";
       return;
     }
 
     try {
-      await UserController.updateAvatar(file);
+      await UserController.updateAvatar(prepared);
+      target.value = "";
     } catch (error) {
       Toast.error(errorText(error, text().avatarError));
     }

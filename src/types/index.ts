@@ -59,6 +59,14 @@ export type Chat = {
   title: string;
   avatar: string | null;
   unread_count: number;
+  peer?: {
+    id: number;
+    first_name: string;
+    second_name: string;
+    display_name: string;
+    login: string;
+    avatar: string | null;
+  } | null;
   last_message: {
     user: {
       first_name: string;

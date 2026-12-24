@@ -2,6 +2,7 @@ import { messagesAPI } from "@/api/messages";
 import { webSocketService } from "@/services/WebSocketService";
 import { Toast } from "@/utils/toast";
 import { text } from "@/locale";
+import { contactName } from "@/utils/chatFace";
 import { alertNewMessage } from "@/utils/notify";
 import { ChatController } from "@/controllers/ChatController";
 import store from "@/store/Store";
@@ -222,7 +223,8 @@ export class MessageController {
 
   private notify(chatId: number, message: Message): void {
     const chat = store.getState().chats.find((item) => item.id === chatId);
-    alertNewMessage(chatId, chat?.title || "URUS", "", message.content, message.translation);
+    const name = chat ? contactName(chat) : "URUS";
+    alertNewMessage(chatId, name, "", message.content, message.translation);
   }
 }
 

@@ -210,7 +210,29 @@ function memberRole(chatId, userId) {
   return row ? row.role : "";
 }
 
+function personName(person) {
+  if (!person) return "";
+  const named = [person.first_name, person.second_name].filter(Boolean).join(" ").trim();
+  return String(named || person.display_name || person.login || "");
+}
+
+function identityLabels(person) {
+  if (!person) return [];
+  const named = [person.first_name, person.second_name].filter(Boolean).join(" ").trim();
+  return [named, person.display_name, person.login]
+    .filter(Boolean)
+    .map((item) => String(item).toLowerCase());
+}
+
+function facingTitle(chat, peer, me) {
+  const title = String(chat.title || "").trim();
+  const known = identityLabels(peer).concat(identityLabels(me));
+  if (!title || known.includes(title.toLowerCase())) return personName(peer) || title;
+  return title;
+}
+
 function chatList(userId) {
+  const me = findUserById(userId);
   const chats = db
     .prepare(
       `SELECT chats.* FROM chats
@@ -231,12 +253,13 @@ function chatList(userId) {
            ORDER BY messages.id DESC LIMIT 1`
         )
         .get(chat.id);
+      const peer = chatPeer(chat.id, userId);
       return {
         id: chat.id,
-        title: chat.title,
-        avatar: chat.avatar,
+        title: facingTitle(chat, peer, me),
+        avatar: peer ? peer.avatar : chat.avatar,
         unread_count: unreadCount(chat.id, userId),
-        peer: chatPeer(chat.id, userId),
+        peer,
         last_message: message
           ? {
               user: {
@@ -446,8 +469,7 @@ function getChats(req, res) {
 }
 
 function personTitle(person) {
-  const named = [person.first_name, person.second_name].filter(Boolean).join(" ").trim();
-  return String(person.display_name || named || person.login).slice(0, 100);
+  return personName(person).slice(0, 100);
 }
 
 async function createChat(req, res) {

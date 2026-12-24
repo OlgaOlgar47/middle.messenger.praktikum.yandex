@@ -11,6 +11,7 @@ import { connect } from "@/store/connect";
 import { resourceUrl } from "@/config/api";
 import store, { type State } from "@/store/Store";
 import { getLocale, onLocale, text } from "@/locale";
+import { contactName, contactPhoto } from "@/utils/chatFace";
 import { alertNewMessage, enableMessageAlerts } from "@/utils/notify";
 import { webSocketService } from "@/services/WebSocketService";
 
@@ -60,12 +61,6 @@ function localeTag(): string {
 function memberLabel(user: { first_name: string; second_name: string; login: string }): string {
   const named = [user.first_name, user.second_name].filter(Boolean).join(" ").trim();
   return named || user.login;
-}
-
-function contactPhoto(chat?: Chat): string {
-  const path = chat?.peer?.avatar || chat?.avatar;
-  if (path) return resourceUrl(path);
-  return "/images/avatar-placeholder.svg";
 }
 
 function scriptOf(value: string): "ru" | "es" | "" {
@@ -280,7 +275,7 @@ export class ChatList extends Block<ChatListProps> {
       if (!changed) return;
       if (!document.hidden && this.props.selectedChatId === chat.id) return;
       const author = [last.user.first_name, last.user.second_name].filter(Boolean).join(" ");
-      alertNewMessage(chat.id, chat.title, author, last.content, last.translation);
+      alertNewMessage(chat.id, contactName(chat), author, last.content, last.translation);
     });
   }
 
@@ -413,7 +408,7 @@ export class ChatList extends Block<ChatListProps> {
       return;
     }
     const selected = (this.props.chats || []).find((chat) => chat.id === this.props.selectedChatId);
-    (this.children.renameChatModal as Modal)?.open(selected?.title || "");
+    (this.children.renameChatModal as Modal)?.open(selected ? contactName(selected) : "");
   }
 
   private openDeleteModal() {
@@ -696,7 +691,7 @@ export class ChatList extends Block<ChatListProps> {
     if (!query) {
       return chats;
     }
-    return chats.filter((chat) => chat.title.toLowerCase().includes(query));
+    return chats.filter((chat) => contactName(chat).toLowerCase().includes(query));
   }
 
   private renderChatItems(chats: Chat[], selectedChatId?: number): string {
@@ -720,7 +715,7 @@ export class ChatList extends Block<ChatListProps> {
           <li class="${styles.chatItem} ${active}" data-chat-id="${chat.id}">
             <div class="${styles.avatar}">${avatar}</div>
             <div class="${styles.chatInfo}">
-              <div class="${styles.name}">${escapeHtml(chat.title)}</div>
+              <div class="${styles.name}">${escapeHtml(contactName(chat))}</div>
               <div class="${styles.message}">${escapeHtml(preview)}</div>
             </div>
             <div class="${styles.timeBlock}">
@@ -807,7 +802,7 @@ export class ChatList extends Block<ChatListProps> {
   private renderConversation(messages: Message[], isLoadingMessages: boolean): string {
     const copy = text();
     const selected = (this.props.chats || []).find((chat) => chat.id === this.props.selectedChatId);
-    const title = selected?.title || "";
+    const title = selected ? contactName(selected) : "";
     const body =
       isLoadingMessages && messages.length === 0
         ? `<li class="${styles.loader}">${escapeHtml(copy.loading)}</li>`
